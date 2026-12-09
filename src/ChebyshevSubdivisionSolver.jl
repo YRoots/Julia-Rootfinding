@@ -540,7 +540,12 @@ function getTransformationError(M,dim)
 
     machEps = eps(eltype(M))
     error = size(M, ndims(M) - dim + 1) * machEps * absSumBound(M)
-    return error #TODO: Figure out a more rigurous bound!
+    # TODO: This is not a rigorous bound when the transform stretches [-1,1] to a wider interval,
+    # as it does in solve for polynomial input searched on a box wider than [-1,1]. The rounding
+    # happens relative to the coefficients as they are transformed, which grow by up to T_n(R),
+    # R = max(|a|,|b|), but it is measured from M before the transform, so it is understated there.
+    # Bounding it from the larger of absSumBound(M) before and after the transform would cover that.
+    return error
 end
 
 """

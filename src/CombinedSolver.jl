@@ -509,7 +509,8 @@ function solveSystem(funcs,a,b; verbose, returnBoundingBoxes, exact, minBounding
             if !unitBox
                 # errs[i] already grows with the box. The rounding transformCheb adds for the transform
                 # itself does not yet: it is measured from the coefficients before the transform, which
-                # grow by up to T_n(R) on a box wider than [-1,1], so there it is understated.
+                # grow by up to T_n(R) on a box wider than [-1,1], so there it is understated: see the
+                # TODO in getTransformationError.
                 polys[i], errs[i] = transformCheb(polys[i], T.((b .- a) ./ 2), T.((b .+ a) ./ 2), errs[i], exact)
             end
         else
