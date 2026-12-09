@@ -315,6 +315,15 @@ search recurses until it zeros in on each root. One point -- and optionally a bo
   any is a callable, which is approximated in `Float64`. See
   `YRoots.defaultMinBoundingIntervalSize`. A `Float32` solve of a callable given `1e-5` is
   approximated afresh around each root, to near `Float64` accuracy, at 10 to 20 times the cost.
+
+  !!! warning
+      If this is too large, the bounding boxes may be too wide to separate nearby roots, so some
+      roots may be missed or reported together. If it is too small, the solver may take a very
+      long time, hang or run out of memory. This happens when the error in a root's location is
+      bigger than `minBoundingIntervalSize`, so the solver can never shrink the box enough to stop:
+      at `1e-14`, even a well conditioned `Float64` system ran out of memory. Ill-conditioned
+      systems have larger errors, so they run into this at wider values. Keep it well above the
+      accuracy the roots can actually be found to.
 - `numtype::Type = Float64`: The number type to solve in: `Float32`, `Float64` or `Double64`
   (106 bits, from DoubleFloats.jl; YRoots exports it). Any other type throws an
   `ArgumentError`. Every type runs the same solver. A callable is always approximated in
@@ -364,7 +373,6 @@ julia> solve([M1, M2], [-5.0, -5.0], [5.0, 5.0]);
     or an interval containing infinitely many roots, may drive the solver into deep
     subdivision; it will give up at `maxLevel` and report a wide bounding box.
 """
-
 function solve(funcs,a,b; verbose = false, returnBoundingBoxes = false, exact=false, minBoundingIntervalSize=nothing, numtype=Float64)
     funcs, a, b = validateSolveInput(funcs, a, b)
     # Every precision runs the same solver, generic over its number type. It solves sub-boxes by
