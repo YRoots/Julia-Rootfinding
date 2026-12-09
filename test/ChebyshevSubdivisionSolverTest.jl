@@ -94,6 +94,8 @@ function test_all_ChebyshevSubdivisionSolver()
         test_double64TransformsStayWithinTheirBound()
         test_getSubdivisionDims()
         test_getSubdivisionDims_keepsADimensionThatCanStillBeSplit()
+        test_getSubdivisionDims_refusesAnIntervalThatIsAPoint()
+        test_boundingIntervalLinearSystem_rejectsANonFiniteLinearTerm()
         test_getInverseOrder()
         test_getSubdivisionIntervals()
         test_boundingIntervalLinearSystem()
@@ -1330,8 +1332,9 @@ function test_getSubdivisionDims()
                             1.26081368e-11;  5.08808273e-12; -2.43249865e-13; -9.04276654e-14;
                             4.28823643e-15;  1.47104551e-15]]
         level_4 = 1
-        expected_allDims_4 = [1;;]
-        @test isapprox(expected_allDims_4, reduce(hcat, getSubdivisionDims(Ms_4,trackedInterval_4,level_4)))
+        # The interval is a point, which cannot be split; solvePolyRecursive returns a point before
+        # it subdivides, so getSubdivisionDims refuses one instead of picking a dimension of width 0.
+        @test_throws ArgumentError getSubdivisionDims(Ms_4,trackedInterval_4,level_4)
 
         trackedInterval_5 = TrackedInterval([-1.;         -0.48027223;;])
         Ms_5 = [[ 6.69963798e-01;  2.18239042e-01; -1.22498853; -3.73956662e-02;
@@ -12128,6 +12131,25 @@ function test_getSubdivisionDims_keepsADimensionThatCanStillBeSplit()
         interval[2, 4] += 1e-9
         tracked = TrackedInterval(interval)
         @test getSubdivisionDims(Ms, tracked, 7) == [[4], [4], [4], [4]]
+    end
+end
+
+function test_getSubdivisionDims_refusesAnIntervalThatIsAPoint()
+    # An interval of width 0 in every dimension cannot be split. It used to come back with a
+    # dimension of width 0 to split in, which makes no progress.
+    @testset "getSubdivisionDims refuses a point (finalStep $finalStep, level $level)" for finalStep in (false, true), level in (0, 6)
+        tracked = TrackedInterval([0.3 0.1; 0.3 0.1])
+        tracked.finalStep = finalStep
+        @test_throws ArgumentError getSubdivisionDims([zeros(3, 3), zeros(3, 3)], tracked, level)
+    end
+end
+
+function test_boundingIntervalLinearSystem_rejectsANonFiniteLinearTerm()
+    @testset "boundingIntervalLinearSystem rejects a non-finite linear term ($T)" for T in (Float32, Float64, Double64)
+        # Row scaling used to divide the row by Inf and carry on with 0s and NaNs.
+        M1 = zeros(T, 1, 2); M1[1, 2] = T(Inf)
+        M2 = zeros(T, 2, 1); M2[2, 1] = one(T)
+        @test_throws DomainError boundingIntervalLinearSystem([M1, M2], zeros(T, 2), false)
     end
 end
 

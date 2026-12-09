@@ -762,6 +762,9 @@ function boundingIntervalLinearSystem(Ms, errors, finalStep)
         for r in 1:dim
             scaleVal = max(scaleVal, abs(A[r, i]))
         end
+        # Without this the row would be divided by Inf below and silently become 0s and NaNs.
+        isfinite(scaleVal) || throw(DomainError(scaleVal,
+            "Non-finite linear term in boundingIntervalLinearSystem; the approximation has overflowed."))
         if scaleVal > 0
             s = powerOfTwoNear(scaleVal)
             for r in 1:dim
@@ -972,9 +975,17 @@ Returns
 -------
 allDims : numpy array
     The ith row gives the dimensions in which Ms[i] should be subdivided, in order.
+
+Raises
+------
+ArgumentError
+    If every dimension of the interval has width 0. Such an interval is a point and cannot be
+    split; solvePolyRecursive returns points before subdividing, so this should not happen.
 """
 function getSubdivisionDims(Ms,trackedInterval,level)
     dim = length(Ms)
+    any(dimSize(trackedInterval) .> 0) || throw(ArgumentError(
+        "Cannot subdivide an interval of width 0 in every dimension: $(trackedInterval.interval)"))
     collapsed = [isapprox(trackedInterval.interval[1,i], trackedInterval.interval[2,i],rtol=1e-5,atol=1e-8) for i in 1:dim]
     if all(collapsed)
         # Keep one dimension to subdivide in. In the final step, which isolates a single root, use
@@ -1363,6 +1374,13 @@ function solvePolyRecursive(Ms,trackedInterval,errors,solverOptions)
             zoomCount += 1
         end
         lastSizes = newSizes
+    end
+
+    # Zooming can shrink the interval to a point, which cannot be subdivided. Stop there, as the
+    # isPoint check at the top of this function does for an interval that starts as a point.
+    # zoomInOnIntervalIter only stops on a point in the final step.
+    if !should_stop && isPoint(trackedInterval)
+        should_stop = true
     end
 
     # Stop rather than subdivide an interval no approximation can resolve. The final step treats
