@@ -1,7 +1,10 @@
 
 
 """
-Bound the error of a polynomial given exactly as coefficients: rounding in those coefficients.
+Bound the rounding in a set of Chebyshev coefficients on [-1,1]^n, as `convertedApproxError` does when
+it converts an approximation to the solve's type. Polynomial input is bounded by
+`polynomialInputError` instead, which also covers the conversion from the power basis and a box wider
+than [-1,1]^n.
 
 Each coefficient is off by at most `macheps` times its own size, so the polynomial is off by at
 most `macheps` times the sum of their sizes anywhere on [-1,1]^n. A fixed `macheps` instead is only
@@ -14,6 +17,101 @@ solver report no roots for a polynomial that vanishes everywhere.
 function polynomialRoundingError(coeff, macheps)
     absSum = sum(abs, coeff)
     return absSum > 0 ? macheps*absSum : macheps
+end
+
+"""
+The coefficients of `coeff` divided by the power of two that puts the largest in [0.5, 1).
+
+Dividing by a power of two is exact, so the polynomial keeps its roots and every coefficient keeps
+its digits. It brings coefficients of any size to order 1, where a bound of macheps times their size
+can neither swamp them nor underflow to 0, and where converting them to Float32 cannot overflow. The
+zero polynomial is returned unchanged, as floats.
+"""
+function normalizedCoefficients(coeff)
+    c = float.(coeff)
+    largest = maximum(abs, c)
+    (iszero(largest) || !isfinite(largest)) && return c
+    # ldexp scales by 2^-e directly, which stays exact for subnormal coefficients, where forming
+    # 2.0^-e first would overflow. exponent gives e - 1 for a mantissa in [1, 2).
+    return ldexp.(c, -(exponent(largest) + 1))
+end
+
+"""
+The axes of MultiPower coefficients put in the order of the solver's layout, in which axis k is
+variable `ndims - k + 1`. `multipower_to_cheb` ends with this same permutation.
+"""
+powerToSolverAxes(coeff) = ndims(coeff) < 2 ? coeff : permutedims(coeff, vcat([2, 1], 3:ndims(coeff)))
+
+"""
+How large each basis term of a coefficient tensor of size `sz`, in the solver's layout, gets on the
+box `[a, b]`.
+
+On [-1,1] every Chebyshev polynomial and every power of x is at most 1 in absolute value. Outside it
+they grow: for |x| <= R with R >= 1, |T_k(x)| <= T_k(R) = cosh(k acosh R) and |x^k| <= R^k. R is taken
+per dimension as max(1, |a_i|, |b_i|). The result is 1 everywhere when the box lies in [-1,1]^n, and
+Inf where the growth overflows.
+"""
+function basisGrowth(sz, a, b, chebyshev)
+    n = length(sz)
+    R = max.(1.0, abs.(Float64.(a)), abs.(Float64.(b)))
+    # Axis k is variable n - k + 1.
+    factors = [(r = R[n - k + 1]; ks = 0:sz[k]-1; chebyshev ? cosh.(ks .* acosh(r)) : r .^ ks) for k in 1:n]
+    return [prod(factors[k][I[k]] for k in 1:n) for I in CartesianIndices(Tuple(sz))]
+end
+
+"""
+    polynomialInputError(coeff, a, b, power; macheps=eps(Float64))
+
+Bound the error of a polynomial given as coefficients, anywhere on the box `[a, b]`, as a Float64.
+
+The polynomial is exact, so its error is rounding: in the coefficients themselves and, for the power
+basis, in their conversion to the Chebyshev basis. Both are measured from the coefficients the user
+gave, since the conversion's own result can be far smaller than its rounding: in Chebyshev form T_20
+is one coefficient of 1, in power form its coefficients sum to 2.3e7.
+
+- Chebyshev coefficient c_k is off by at most macheps*|c_k|, which on the box moves the polynomial by
+  at most macheps*|c_k|*|T_k(R)|.
+- Converting the power term c_k x^k rounds about |k| times (|k| the total degree), each time by macheps
+  relative to positive partial sums of the term. Those sums, weighted by T_j(R), add up to R^k, so the
+  term contributes at most about macheps*(1 + |k|)*|c_k|*R^k on the box.
+
+`coeff` is in the solver's layout (for MultiPower, see `powerToSolverAxes`), ideally normalized by
+`normalizedCoefficients`. `power` says whether it is in the power basis. The identically zero
+polynomial gets `macheps`: a relative error of exactly 0 made solve report no roots for a polynomial
+that vanishes everywhere. The bound is Inf when the growth on the box overflows.
+"""
+function polynomialInputError(coeff, a, b, power; macheps=eps(Float64))
+    macheps = Float64(macheps)
+    any(!iszero, coeff) || return macheps
+    growth = basisGrowth(size(coeff), a, b, !power)
+    error = 0.0
+    for I in CartesianIndices(coeff)
+        c = coeff[I]
+        iszero(c) && continue
+        weight = power ? 1 + sum(Tuple(I)) - ndims(coeff) : 1
+        error += weight * abs(Float64(c)) * growth[I]
+    end
+    error *= macheps
+    return error > 0 ? error : macheps
+end
+
+"""
+    polynomialInput(f, a, b, T)
+
+The Chebyshev coefficients of the MultiPower or MultiCheb `f` in the type `T`, in the solver's layout
+on [-1,1]^n, and their error bound anywhere on the box `[a, b]`, in `T`.
+
+The coefficients are normalized (see `normalizedCoefficients`) before they are converted to `T`, so
+the basis conversion is done in the solve's precision on coefficients of order 1. The error is
+`polynomialInputError` with `eps(T)`, rounded up so that converting it to `T` cannot shrink it.
+"""
+function polynomialInput(f, a, b, ::Type{T}) where {T}
+    coeff = T.(normalizedCoefficients(f.coeff))
+    power = f isa MultiPower
+    cheb = power ? multipower_to_cheb(coeff) : coeff
+    err = polynomialInputError(power ? powerToSolverAxes(coeff) : coeff, a, b, power; macheps=eps(T))
+    errT = T(err)
+    return cheb, (isfinite(errT) && errT < err) ? nextfloat(errT) : errT
 end
 
 """
@@ -31,6 +129,30 @@ function warnDuplicateRoots(dupSets)
     @warn "The roots in each of the following sets might be duplicates of each other:\n" *
           join(lines, "\n") *
           "\nWe suggest you check the rank of the Jacobian at these points."
+end
+
+"""
+    warnUnresolvedBoxes(boxes, minBoundingIntervalSize)
+
+Warn once about every box the solver returned without narrowing it to `minBoundingIntervalSize`.
+
+The solver stops on a box when the error of the approximations is as large as the functions
+themselves there, so it cannot tell where in the box the roots are. The roots it reports in such a
+box are estimates: there may be more of them, merged into one, or the reported one may be off by up
+to the box's width. Each box is a 2 x dim array in the coordinates of the search interval. Nothing is
+printed when `boxes` is empty.
+"""
+function warnUnresolvedBoxes(boxes, minBoundingIntervalSize)
+    isempty(boxes) && return
+    fmt(x) = @sprintf("%.6g", Float64(x))
+    formatBox(box) = join(["[" * fmt(box[1, d]) * ", " * fmt(box[2, d]) * "]" for d in 1:size(box, 2)], " x ")
+    lines = ["  Box $i: " * formatBox(box) for (i, box) in enumerate(boxes)]
+    @warn "Could not narrow the roots in the following boxes down to minBoundingIntervalSize " *
+          "($(fmt(minBoundingIntervalSize))):\n" * join(lines, "\n") *
+          "\nThe error of the functions is as large as the functions themselves there, so roots " *
+          "in these boxes may be missing, merged or inaccurate. A smaller search interval, a " *
+          "higher precision numtype or, for polynomial input, a better conditioned form of the " *
+          "polynomial can help."
 end
 
 """
@@ -204,6 +326,18 @@ A vector of roots, each a point in the search interval. With `returnBoundingBoxe
 returns `(roots, boundingBoxes)` instead, where each box is a `2 x dim` array whose first
 row holds the lower bound in each dimension and whose second row holds the upper bound.
 
+# Warnings
+`solve` logs at most one of each of these warnings per call:
+- The sets of roots that might be duplicates of each other: points in one bounding box that the
+  solver could not tell apart, as at a multiple root. It suggests checking the rank of the
+  Jacobian there.
+- The boxes the solver could not narrow down to `minBoundingIntervalSize`, because the error of
+  the functions is as large as the functions there. Roots in those boxes may be missing, merged
+  or inaccurate. For polynomial input that error is the rounding of its coefficients in `numtype`
+  on the search interval, which outside `[-1, 1]` grows with the degree; this is where a lower
+  precision `numtype` runs out first. A box on which a function overflows `numtype` is reported
+  here too, with its center as the root.
+
 # Examples
 ```julia
 julia> using YRoots
@@ -239,11 +373,15 @@ function solve(funcs,a,b; verbose = false, returnBoundingBoxes = false, exact=fa
     polynomialInput = allPolynomial(funcs)
     T === Double64 && !polynomialInput && warnDouble64Callable()
     minBoundingIntervalSize = something(minBoundingIntervalSize, defaultMinBoundingIntervalSize(T, polynomialInput))
-    # The solves it makes add their sets of possible duplicate roots here, so this call warns about all of them once.
-    dupSets = Any[]
+    # The solves it makes add here, so this call warns about all of them once, their sets of possible
+    # duplicate roots
+    # and the boxes they could not narrow down to minBoundingIntervalSize.
+    dupSets, unresolvedBoxes = Any[], Any[]
     result = solveSystem(funcs, a, b; verbose=verbose, returnBoundingBoxes=returnBoundingBoxes, exact=exact,
-                         minBoundingIntervalSize=minBoundingIntervalSize, numtype=T, dupSets=dupSets)
+                         minBoundingIntervalSize=minBoundingIntervalSize, numtype=T, dupSets=dupSets,
+                         unresolvedBoxes=unresolvedBoxes)
     warnDuplicateRoots(dupSets)
+    warnUnresolvedBoxes(unresolvedBoxes, minBoundingIntervalSize)
     return result
 end
 
@@ -281,6 +419,18 @@ swamped polynomial stays swamped on every part of the region, and cutting the re
 its roots. This is what happens to polynomial input in Float32 near its zero curves.
 """
 swampedByError(coeffs, err) = err >= sum(abs, coeffs) - abs(coeffs[1])
+
+"""
+What `solveSystem` returns for a search interval `[a, b]` it cannot resolve at all: the interval as one
+bounding box, with its center as the root, after adding the box to `unresolvedBoxes` for `solve` to
+warn about.
+"""
+function unresolvedResult(a, b, returnBoundingBoxes, unresolvedBoxes)
+    box = permutedims(hcat(a, b))
+    push!(unresolvedBoxes, box)
+    root = (a .+ b) ./ 2
+    return returnBoundingBoxes ? (Any[root], Any[box]) : Any[root]
+end
 
 """
 The roots and boxes one final box of the subdivision solve contributes, in the original coordinates,
@@ -321,15 +471,16 @@ end
 
 """
     solveSystem(funcs, a, b; verbose, returnBoundingBoxes, exact, minBoundingIntervalSize,
-                numtype=Float64, dupSets=Any[])
+                numtype=Float64, dupSets=Any[], unresolvedBoxes=Any[])
 
 The solver behind [`solve`](@ref), in the number type `numtype`, on input `solve` has already checked.
 It solves sub-boxes by calling itself, so that check is not repeated on each of them. See `solve` for
 the arguments. Each set of roots a bounding box could not separate is added to `dupSets`, in the
-original coordinates, for `solve` to warn about once.
+original coordinates, and each box it could not narrow down to `minBoundingIntervalSize` to
+`unresolvedBoxes`, for `solve` to warn about once.
 """
 function solveSystem(funcs,a,b; verbose, returnBoundingBoxes, exact, minBoundingIntervalSize,
-                    numtype::Type{<:AbstractFloat}=Float64, dupSets=Any[])
+                    numtype::Type{<:AbstractFloat}=Float64, dupSets=Any[], unresolvedBoxes=Any[])
     T = numtype
     dim = length(funcs)
     polys = Vector{Array{T,dim}}(undef, dim)
@@ -344,11 +495,13 @@ function solveSystem(funcs,a,b; verbose, returnBoundingBoxes, exact, minBounding
     for i in 1:dim
         if funcs[i] isa MultiPower || funcs[i] isa MultiCheb
             # The coefficients are converted to T first, so the basis conversion and the change of
-            # variables onto the box are both done in the solve's precision.
-            coeff = T.(funcs[i].coeff)
-            polys[i] = funcs[i] isa MultiPower ? multipower_to_cheb(coeff) : coeff
-            errs[i] = polynomialRoundingError(polys[i], eps(T))
+            # variables onto the box are both done in the solve's precision. The error is bounded on the
+            # whole box [a, b] from the coefficients the user gave (see polynomialInputError).
+            polys[i], errs[i] = polynomialInput(funcs[i], a, b, T)
             if !unitBox
+                # errs[i] already grows with the box. The rounding transformCheb adds for the transform
+                # itself does not yet: it is measured from the coefficients before the transform, which
+                # grow by up to T_n(R) on a box wider than [-1,1], so there it is understated.
                 polys[i], errs[i] = transformCheb(polys[i], T.((b .- a) ./ 2), T.((b .+ a) ./ 2), errs[i], exact)
             end
         else
@@ -369,6 +522,13 @@ function solveSystem(funcs,a,b; verbose, returnBoundingBoxes, exact, minBounding
         end
     end
 
+    # A function too large to hold in T on this box -- T_31 on [-10, 10] overflows Float32 -- has
+    # infinite coefficients or error, with which the solver finds nothing and the roots were dropped
+    # without a word. Return the box as one that could not be resolved, as for a swamped polynomial below.
+    if any(!all(isfinite, polys[i]) || !isfinite(errs[i]) for i in 1:dim)
+        return unresolvedResult(a, b, returnBoundingBoxes, unresolvedBoxes)
+    end
+
     if verbose
         print("Searching on interval ")
         println([[a[i],b[i]] for i in 1:dim])
@@ -386,10 +546,7 @@ function solveSystem(funcs,a,b; verbose, returnBoundingBoxes, exact, minBounding
         # every tile as a root: in Float32, 3,830 roots for 4 on one system and a run that never ended on
         # another. Return the interval as one box instead.
         if allPolynomial(funcs) && any(swampedByError(polys[i], errs[i]) for i in 1:dim)
-            @warn "Part of the interval cannot be resolved at this precision; it is returned as one bounding box." maxlog=1
-            box = permutedims(hcat(a, b))
-            root = (a .+ b) ./ 2
-            return returnBoundingBoxes ? (Any[root], Any[box]) : Any[root]
+            return unresolvedResult(a, b, returnBoundingBoxes, unresolvedBoxes)
         end
         #Subdivide the interval and resolve to get better resolution across different parts of the interval
         yroots, boundingBoxes = [], []
@@ -409,7 +566,7 @@ function solveSystem(funcs,a,b; verbose, returnBoundingBoxes, exact, minBounding
                 println(newB)
             end
             roots, boxes = solveSystem(funcs, newA, newB; verbose=verbose, returnBoundingBoxes=true, exact=exact, minBoundingIntervalSize = minBoundingIntervalSize,
-                                      numtype=T, dupSets=dupSets)
+                                      numtype=T, dupSets=dupSets, unresolvedBoxes=unresolvedBoxes)
             if length(roots) != 0
                 append!(boundingBoxes,boxes)
                 append!(yroots,roots)
@@ -446,12 +603,19 @@ function solveSystem(funcs,a,b; verbose, returnBoundingBoxes, exact, minBounding
                 println(newB)
             end
             roots, boxes = solveSystem(funcs, newA, newB; verbose=verbose, returnBoundingBoxes=true, exact=exact, minBoundingIntervalSize = minBoundingIntervalSize,
-                                      numtype=T, dupSets=dupSets)
+                                      numtype=T, dupSets=dupSets, unresolvedBoxes=unresolvedBoxes)
             if length(roots) > 0
                 push!(entries, (collect(roots), collect(boxes), false))
             end
         else
-            push!(entries, finalBoxEntry(box, a, b))
+            entry = finalBoxEntry(box, a, b)
+            # Not re-solved, yet wider than minBoundingIntervalSize in some dimension: the solver
+            # stopped here because it could not tell where in the box the roots are. A box with
+            # several roots is already reported as a set of possible duplicates.
+            if length(entry[1]) == 1 && any(newB - newA .> relMaxSize)
+                push!(unresolvedBoxes, entry[2][1])
+            end
+            push!(entries, entry)
         end
     end
 

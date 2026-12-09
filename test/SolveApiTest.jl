@@ -46,6 +46,9 @@ function test_all_SolveApi()
         test_solve_doesNotModifyInputs()
         test_solve_polynomialInputAtAnyScale()
         test_polynomialRoundingError()
+        test_polynomialInputError()
+        test_solve_reportsRootsThatCannotBeResolved()
+        test_warnUnresolvedBoxes_listsEachBoxOnItsOwnLine()
         test_trimMs_keepsATinyPolynomial()
         test_solve_doubleRootReportedOnce()
         test_solve_closeRootsOfANoisyFunctionDoNotHang()
@@ -112,9 +115,11 @@ function test_solve_searchBox()
         @test length(roots) == 1
         @test isapprox(roots[1], [pi / 3, pi / 3], atol = SOLVE_ATOL)
 
-        # Every root reported must lie inside the box that was searched.
+        # Every root reported must lie inside the box that was searched. The root at the origin is
+        # quadruple (sin(3x*x^3) ~ 3x^4), so its box cannot be narrowed to minBoundingIntervalSize and
+        # solve warns about it; the warning is checked elsewhere.
         a, b = [-0.9, -0.9], [0.9, 0.9]
-        roots = YRoots.solve([(x, y) -> sin(3 * x * y), (x, y) -> y - x^3], a, b)
+        roots, _ = solveRecordingWarnings([(x, y) -> sin(3 * x * y), (x, y) -> y - x^3], a, b)
         @test length(roots) > 0
         for r in roots
             @test all(a .<= r) && all(r .<= b)
@@ -324,6 +329,160 @@ function test_polynomialRoundingError()
         # A relative error of exactly 0 would let solve report no roots for a polynomial that
         # is zero everywhere, so the zero polynomial keeps the fixed macheps.
         @test YRoots.polynomialRoundingError(zeros(3, 3), 2.0^-52) == 2.0^-52
+    end
+end
+
+"""Power-basis coefficients of T_n, by the Chebyshev recurrence."""
+function chebyshevInPowerBasis(n)
+    prev, curr = [1.0], [0.0, 1.0]
+    n == 0 && return prev
+    for _ in 2:n
+        next = zeros(length(curr) + 1)
+        next[2:end] .+= 2 .* curr
+        next[1:length(prev)] .-= prev
+        prev, curr = curr, next
+    end
+    return curr
+end
+
+"""Power-basis coefficients of the monic polynomial with the given roots."""
+function powerFromRoots(roots)
+    c = [1.0]
+    for r in roots
+        c = [0.0; c] .- r .* [c; 0.0]
+    end
+    return c
+end
+
+function test_polynomialInputError()
+    unitA, unitB = [-1.0, -1.0], [1.0, 1.0]
+    @testset "normalizing is exact and brings coefficients to order 1" begin
+        # Dividing by a power of two loses nothing, so scaled copies of a polynomial normalize to the
+        # same coefficients, down to subnormal ones whose error used to underflow to 0.
+        coeff = [0.5 -3.0; 2.0 0.25]
+        normalized = YRoots.normalizedCoefficients(coeff)
+        @test 0.5 <= maximum(abs, normalized) < 1
+        for scale in (2.0^40, 2.0^-60, 2.0^-1030)
+            @test YRoots.normalizedCoefficients(scale * coeff) == normalized
+        end
+        @test YRoots.polynomialInputError(YRoots.normalizedCoefficients(1e-310 * coeff), unitA, unitB, false) > 0
+        # A relative error of exactly 0 would let solve report no roots for a polynomial that is
+        # zero everywhere, so the zero polynomial keeps macheps.
+        @test YRoots.polynomialInputError(zeros(3, 3), unitA, unitB, false) == 2.0^-52
+        @test YRoots.polynomialInputError(zeros(3, 3), unitA, unitB, true) == 2.0^-52
+    end
+    @testset "Chebyshev input error on the unit box is macheps times the coefficients" begin
+        @test YRoots.polynomialInputError([0.5 -0.375; 0.25 0.125], unitA, unitB, false) == 2.0^-52 * 1.25
+    end
+    @testset "power input error is measured from the power coefficients" begin
+        # The error of MultiPower input used to be taken from its Chebyshev coefficients, after the
+        # conversion that does the rounding. T_20 is one Chebyshev coefficient but its power
+        # coefficients are far larger, and each conversion step rounds relative to them.
+        normalized = YRoots.normalizedCoefficients(chebyshevInPowerBasis(20))
+        cheb = YRoots.multipower_to_cheb(normalized)
+        error = YRoots.polynomialInputError(normalized, [-1.0], [1.0], true)
+        @test error == 2.0^-52 * sum((1 .+ (0:20)) .* abs.(normalized))
+        @test error > 1e5 * 2.0^-52 * sum(abs, cheb)
+        # On a polynomial in several variables, the degree of each term counts every variable.
+        @test YRoots.polynomialInputError([0.5 0.25; 0.125 0.0625], unitA, unitB, true) ==
+              2.0^-52 * (0.5 + 2 * 0.25 + 2 * 0.125 + 3 * 0.0625)
+    end
+    @testset "input error grows with the basis outside the unit box (R = $R)" for R in (2.0, 10.0)
+        # macheps times the coefficients only bounds the error on [-1,1]^n. On [-R,R] a coefficient of
+        # T_k moves the polynomial by up to T_k(R), one of x^k by R^k.
+        T20 = zeros(21); T20[21] = 0.5
+        @test YRoots.polynomialInputError(T20, [-R], [R], false) ≈ 2.0^-52 * 0.5 * cosh(20 * acosh(R))
+        @test YRoots.polynomialInputError(T20, [-R], [R], true) ≈ 2.0^-52 * 0.5 * 21 * R^20
+        # Each axis grows with its own variable's bound: the solver's axis k is variable ndims - k + 1.
+        xOnly = zeros(1, 3); xOnly[1, 3] = 0.5      # 0.5 T_2(x)
+        @test YRoots.polynomialInputError(xOnly, [-R, -1.0], [R, 1.0], false) ≈ 2.0^-52 * 0.5 * (2R^2 - 1)
+        @test YRoots.polynomialInputError(xOnly, [-1.0, -R], [1.0, R], false) == 2.0^-52 * 0.5
+    end
+    @testset "input error does not grow on boxes inside the unit box" begin
+        coeff = [0.5, 0.25, -0.125]
+        for power in (false, true)
+            @test YRoots.polynomialInputError(coeff, [-0.5], [0.9], power) ==
+                  YRoots.polynomialInputError(coeff, [-1.0], [1.0], power)
+        end
+    end
+    @testset "MultiPower error follows its variables onto the solver's axes" begin
+        # x^2 in the caller's layout; on a box wide in x only, its error grows by R^2, and on one wide
+        # in y only, not at all.
+        f = YRoots.MultiPower([0.0 0.0; 0.0 0.0; 1.0 0.0])
+        R = 4.0
+        _, errX = YRoots.polynomialInput(f, [-R, -1.0], [R, 1.0], Float64)
+        _, errY = YRoots.polynomialInput(f, [-1.0, -R], [1.0, R], Float64)
+        @test errX ≈ 2.0^-52 * 0.5 * 3 * R^2
+        @test errY == 2.0^-52 * 0.5 * 3
+    end
+    @testset "polynomial input is converted to $T and its error measured in $T" for T in (Float32, Float64, Double64)
+        # Scaled far beyond what Float32 holds: normalizing first keeps the conversion finite.
+        f = YRoots.MultiPower(2.0^200 * [0.0 0.0; 0.0 0.0; 1.0 0.0])
+        cheb, err = YRoots.polynomialInput(f, [-1.0, -1.0], [1.0, 1.0], T)
+        @test eltype(cheb) == T && err isa T
+        @test all(isfinite, cheb)
+        @test err >= 0.5 * 3 * eps(T)
+        @test err <= 0.5 * 3 * eps(T) * (1 + 1e-6)
+        # The coefficients are those of x^2 / 2, in the solver's layout: (T_0 + T_2(x)) / 4.
+        @test cheb == T[0.25 0.0 0.25]
+    end
+end
+
+function test_solve_reportsRootsThatCannotBeResolved()
+    y = YRoots.MultiPower([0.0 1.0])
+    unresolvedMessages(messages) = filter(m -> occursin("Could not narrow", m), messages)
+    @testset "solve reports roots that cannot be resolved" begin
+        # A degree 31 polynomial with roots k/2 on [-10,10] used to come back with some of its 31
+        # roots and no warning. In double precision the roots in the middle are below the rounding
+        # error, so the solver cannot separate them. It now says which boxes they are in.
+        poly = YRoots.MultiPower(reshape(powerFromRoots((-15:15) ./ 2), :, 1))
+        roots, messages = solveRecordingWarnings([poly, y], [-10.0, -1.0], [10.0, 1.0])
+        unresolved = unresolvedMessages(messages)
+        @test length(unresolved) == 1
+        @test length(unresolved) == 1 && endswith(split(unresolved[1], "\n")[1], "(1e-05):")
+        # Double64 holds the same polynomial to 106 bits and finds every root, without a warning.
+        roots, messages = solveRecordingWarnings([poly, y], [-10.0, -1.0], [10.0, 1.0]; numtype=Double64)
+        @test length(roots) == 31
+        @test all(minimum(abs(r[1] - k / 2) for r in roots) < 1e-9 for k in -15:15)
+        @test isempty(unresolvedMessages(messages))
+    end
+    @testset "a function that overflows the number type is reported, not dropped" begin
+        # T_31 grows to about 1e40 on [-10,10], past the largest Float32, so the coefficients carried
+        # onto that box are infinite. The solver used to find nothing there and say nothing.
+        poly = YRoots.MultiPower(reshape(powerFromRoots((-15:15) ./ 2), :, 1))
+        (roots, boxes), messages = solveRecordingWarnings([poly, y], [-10.0, -1.0], [10.0, 1.0];
+                                                          numtype=Float32, returnBoundingBoxes=true)
+        @test length(unresolvedMessages(messages)) == 1
+        @test !isempty(roots) && length(roots) == length(boxes)
+    end
+    @testset "well resolved roots raise no unresolved warning ($T)" for T in (Float32, Float64, Double64)
+        poly = YRoots.MultiPower(reshape(powerFromRoots(-0.75:0.25:0.75), :, 1))
+        roots, messages = solveRecordingWarnings([poly, y], -1.0, 1.0; numtype=T)
+        @test length(roots) == 7
+        @test isempty(unresolvedMessages(messages))
+    end
+    @testset "well resolved roots on a wide box raise no unresolved warning" begin
+        poly = YRoots.MultiPower(reshape(powerFromRoots(-9.0:9.0), :, 1))
+        roots, messages = solveRecordingWarnings([poly, y], [-10.0, -1.0], [10.0, 1.0])
+        @test length(roots) == 19
+        @test isempty(unresolvedMessages(messages))
+    end
+end
+
+function test_warnUnresolvedBoxes_listsEachBoxOnItsOwnLine()
+    @testset "the unresolved warning lists each box on its own line" begin
+        logs, _ = Test.collect_test_logs(min_level=Base.CoreLogging.Warn) do
+            YRoots.warnUnresolvedBoxes([[-0.5 -1.0; 0.25 1.0], [Float32(1.5) 2.0; Float32(1.75) 3.0]], 1e-5)
+        end
+        @test length(logs) == 1
+        lines = split(string(logs[1].message), "\n")
+        @test lines[1] == "Could not narrow the roots in the following boxes down to minBoundingIntervalSize (1e-05):"
+        @test lines[2] == "  Box 1: [-0.5, 0.25] x [-1, 1]"
+        @test lines[3] == "  Box 2: [1.5, 1.75] x [2, 3]"
+        logs, _ = Test.collect_test_logs(min_level=Base.CoreLogging.Warn) do
+            YRoots.warnUnresolvedBoxes([], 1e-5)
+        end
+        @test isempty(logs)
     end
 end
 
