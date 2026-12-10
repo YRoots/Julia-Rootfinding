@@ -76,9 +76,14 @@ M1 = MultiPower([0 3 0 2; 1.5 0 7 0; 0 0 4 -2; 0 0 0 1])
 M2 = MultiCheb([0.02 0.31; -0.43 0.19; 0.06 0])
 
 solve([M1, M2], [-5.0, -5.0], [5.0, 5.0])
-# 1-element Vector{Any}:
-#  [-0.34050318985851813, 0.17101211857064774]
+# 2-element Vector{Any}:
+#  [-0.9895661535548544, -4.1237281738002345]
+#  [-0.06810063797182124, 0.0342024237139548]
 ```
+
+The coefficients are written on the box `[-1, 1]^n`. On any other box, as here, `solve`
+first carries them onto it with the linear change of variables that maps `[-1, 1]^n` onto
+the box.
 
 Both types also evaluate directly, via `eval_MultiPower` and `eval_MultiCheb`.
 
@@ -89,13 +94,17 @@ Both types also evaluate directly, via `eval_MultiPower` and `eval_MultiCheb`.
 | `verbose` | `false` | Print approximation shapes and rootfinding progress to the terminal. |
 | `returnBoundingBoxes` | `false` | Return `(roots, boundingBoxes)` instead of just the roots. |
 | `exact` | `false` | Run the transformations in higher precision — more accurate, slower. |
-| `minBoundingIntervalSize` | `1e-5` | Re-solve on a smaller interval while a root's box exceeds this size. |
-| `roundoff` | `53` | Bits of precision. `53` selects `Float64` and the fast solver; `<= 24` `Float32`, `<= 11` `Float16`, above `53` `BigFloat`. |
+| `minBoundingIntervalSize` | depends on the type | Re-solve on a smaller interval while a root's box exceeds this size. `1e-5` for `Float64` and `Double64`, about `4.9e-3` for `Float32`. |
+| `numtype` | `Float64` | The number type to solve in: `Float32`, `Float64` or `Double64` (106 bits, from DoubleFloats.jl; exported by YRoots). Any other type is an error. |
 
 See the [`solve` reference](https://wlgns0330.github.io/Julia-Rootfinding/solve/) for the
 details.
 
 ### Things to know
+
+- **Bad input fails up front.** `solve` throws an `ArgumentError` when the bounds are not
+  finite, not below one another, or not one per function (a single number is used in
+  every dimension), and when a function cannot be called with one argument per dimension.
 
 - **The input has to be well behaved.** `solve` is only guaranteed to work well when every
   function is continuous and smooth on the search interval and every root in it is simple.
@@ -116,10 +125,10 @@ src/
   ChebyshevSubdivisionSolver.jl the subdivision solver over Chebyshev coefficients
   QuadraticCheck.jl             exclusion test that discards root-free subintervals
   StructsWithTheirFunctions/    SolverOptions, TrackedInterval, MultiCheb/MultiPower
-  FastSolve/                    the Float64 fast path, used by default (roundoff = 53)
 test/
   runtests.jl                   runs every suite; what CI runs
-  ChebfunTests/                 accuracy comparison against Chebfun's published results
+  ChebfunSuiteTest.jl           the Chebfun2 benchmark systems, checked against reference roots
+  ChebfunTests/                 those systems, their reference roots, and Chebfun2's own results
 docs/                           Documenter site published to GitHub Pages
 ```
 

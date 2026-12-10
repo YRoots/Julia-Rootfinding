@@ -5,19 +5,23 @@ version = "0.1.0"
 
 [deps]
 Contour = "d38c429a-6771-53c6-b99e-75d170b6e991"
+DoubleFloats = "497a8b3b-efae-58df-a0af-a86822472b78"
 FFTW = "7a1cc6ca-52ef-59f5-83cd-3a7055c09341"
 GenericLinearAlgebra = "14197337-ba66-59df-a3e3-ca00e7dcff7a"
 IterTools = "c8e1da08-722c-5040-9ed9-7db0dc04731e"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [compat]
 Contour = "0.6.3"
+DoubleFloats = "1.12.0"
 GenericLinearAlgebra = "0.4.0"
 LinearAlgebra = "1.11.0"
 Logging = "1.11.0"
 PrecompileTools = "1.2.1"
+Printf = "1.11.0"
 julia = "1.11"

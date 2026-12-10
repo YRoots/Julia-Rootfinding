@@ -1,6 +1,8 @@
 module YRoots
 
+using DoubleFloats: Double64
 using PrecompileTools
+using Printf
 
 # Every file the package loads, listed here in dependency order. Previously each
 # algorithm file included its own dependencies, which made load order implicit and
@@ -12,16 +14,10 @@ include("QuadraticCheck.jl")
 include("ChebyshevApproximator.jl")
 include("ChebyshevSubdivisionSolver.jl")
 include("StructsWithTheirFunctions/Polynomial.jl")
-
-include("FastSolve/FastStructsWithTheirFunctions/FastSolverOptions.jl")
-include("FastSolve/FastStructsWithTheirFunctions/FastTrackedInterval.jl")
-include("FastSolve/FastChebyshevApproximator.jl")
-include("FastSolve/FastChebyshevSubdivisionSolver.jl")
-include("FastSolve/FastCombinedSolver.jl")
-
 include("CombinedSolver.jl")
 
-export solve, MultiPower, MultiCheb, eval_MultiPower, eval_MultiCheb
+# Double64 is exported so that `solve(...; numtype=Double64)` needs no `using DoubleFloats`.
+export solve, MultiPower, MultiCheb, eval_MultiPower, eval_MultiCheb, Double64
 
 # Compile the solver at each dimension, once at install, instead of on each session's first solve.
 #

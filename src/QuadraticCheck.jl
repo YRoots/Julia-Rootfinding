@@ -12,13 +12,41 @@ function get_fixed_vars(dim)
     return reduce(vcat,[collect(IterTools.subsets(1:dim,Val{i}())) for i in dim-1:-1:1])
 end
 
+"""
+    getOtherSum(other_abs, abs_total, num_terms, tol)
+
+Bound the non-quadratic terms plus the floating point error of the check.
+
+`other_abs` is the absolute sum of the non-quadratic coefficients. When it is computed as `abs_total`
+minus the absolute sum of the quadratic part, the subtraction can cancel to a slightly negative number
+when (almost) all of the mass is in the quadratic part, so it is clamped at zero. A rounding margin
+covering the coefficient sums and the evaluation of the quadratic part is added, in units of the
+coefficients' own precision. Without both, a quadratic part that only touches zero (a double root
+such as `(x-.3)^2`) can evaluate a few ulps above `other_sum` at its minimum, and the box containing
+the root is thrown out.
+
+# Arguments
+- `other_abs`: the (possibly cancelled) sum of the absolute values of the non-quadratic coefficients.
+- `abs_total`: the sum of the absolute values of all the coefficients.
+- `num_terms`: the number of coefficients summed, which bounds the number of rounded operations.
+- `tol`: the bound of the sup norm error of the Chebyshev approximation.
+
+Returns the bound to compare the extreme values of the quadratic part against.
+"""
+function getOtherSum(other_abs, abs_total, num_terms, tol)
+    rounding = (num_terms + 32) * eps(float(typeof(abs_total))) * abs_total
+    return max(other_abs, zero(other_abs)) + tol + rounding
+end
+
 function quadraticCheck2D(test_coeff,tol)
     if ndims(test_coeff) != 2
         return false
     end
     interval = [[-1, -1], [1, 1]]
 
-    c = 1.0*fill(0,6)
+    # In the coefficients' own type: storing coefficients finer than Float64 in Float64 rounded them inside a
+    # check that throws regions out, with an error bound far tighter than that rounding.
+    c = zeros(float(eltype(test_coeff)), 6)
     shape = reverse(size(test_coeff))
     c[1] = test_coeff[1,1]
     if shape[1] > 1
@@ -37,7 +65,8 @@ function quadraticCheck2D(test_coeff,tol)
         c[6] = test_coeff[3,1]
     end
 
-    other_sum = sum(abs, test_coeff) - sum(abs.(c)) + tol
+    abs_total = sum(abs, test_coeff)
+    other_sum = getOtherSum(abs_total - sum(abs, c), abs_total, length(test_coeff), tol)
     k0 = c[1]-c[4]-c[6]
     k3 = 2*c[4]
     k5 = 2*c[6]
@@ -50,8 +79,8 @@ function quadraticCheck2D(test_coeff,tol)
         int_x = (c[3] * c[5] - 4 * c[2] * c[6]) / det
         int_y = (c[2] * c[5] - 4 * c[3] * c[4]) / det
     else                      # det is zero,
-        int_x = Inf
-        int_y = Inf
+        int_x = oftype(c[1], Inf)
+        int_y = oftype(c[1], Inf)
     end
 
     min_satisfied, max_satisfied = false,false
@@ -178,7 +207,9 @@ function quadraticCheck3D(test_coeff,tol)
     end
 
     #Padding is slow, so check the shape instead.
-    c = 1.0*fill(0,10)
+    # In the coefficients' own type: storing coefficients finer than Float64 in Float64 rounded them inside a
+    # check that throws regions out, with an error bound far tighter than that rounding.
+    c = zeros(float(eltype(test_coeff)), 10)
     shape = reverse(size(test_coeff))
     c[1] = test_coeff[1,1,1]
     if shape[1] > 1
@@ -210,7 +241,8 @@ function quadraticCheck3D(test_coeff,tol)
     end
 
     #The sum of the absolute values of everything else
-    other_sum = sum(abs, test_coeff) - sum(abs.(c)) + tol
+    abs_total = sum(abs, test_coeff)
+    other_sum = getOtherSum(abs_total - sum(abs, c), abs_total, length(test_coeff), tol)
 
     #function for evaluating c0 + c1x + c2y +c3z + c4xy + c5xz + c6yz + c7T_2(x) + c8T_2(y) + c9T_2(z)
     # Use the Horner form because it is much faster, also do any repeated computatons in advance
@@ -243,9 +275,9 @@ function quadraticCheck3D(test_coeff,tol)
         int_y = (c[2]*minor_1_2  + c[3]*-fix_y_det + c[4]*minor_2_3)/det
         int_z = (c[2]*-minor_1_3  + c[3]*minor_2_3  + c[4]*-fix_z_det)/det
     else
-        int_x = Inf
-        int_y = Inf
-        int_z = Inf
+        int_x = oftype(c[1], Inf)
+        int_y = oftype(c[1], Inf)
+        int_z = oftype(c[1], Inf)
     end
 
     interval = [[-1, -1, -1], [1, 1, 1]]
@@ -637,7 +669,8 @@ function quadraticCheckND(test_coeff, tol)
     end
 
     #The sum of the absolute values of everything else
-    other_sum = sum(abs, test_coeff) .+ tol
+    other_abs = sum(abs, test_coeff)
+    other_sum = getOtherSum(other_abs, other_abs + sum(abs, quad_coeff), length(test_coeff), tol)
 
     #iterator for sides
     fixed_vars = get_fixed_vars(dim)
